@@ -24,6 +24,11 @@ jobs:
           distribution: temurin
           java-version: '17'
 
+      - name: Set up Gradle 8.9
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.9'
+
       - name: Find and extract corrected source ZIP
         shell: bash
         run: |
@@ -33,36 +38,33 @@ jobs:
 
           if [ -z "$ZIP_FILE" ]; then
             echo "ERROR: Could not find v1.9.3 CompileFix Source ZIP in the repository."
-            echo "Expected filename similar to EngineerMorsy_TextileCalculator_v1.9.3_CompileFix_Source.zip"
             exit 1
           fi
 
           mkdir -p "$RUNNER_TEMP/source"
           unzip -q "$ZIP_FILE" -d "$RUNNER_TEMP/source"
 
-          GRADLEW="$(find "$RUNNER_TEMP/source" -type f -name gradlew -print -quit)"
-          if [ -z "$GRADLEW" ]; then
-            echo "ERROR: gradlew was not found inside the ZIP."
-            find "$RUNNER_TEMP/source" -maxdepth 4 -type f | head -100
+          SETTINGS_FILE="$(find "$RUNNER_TEMP/source" -type f -name settings.gradle -print -quit)"
+          if [ -z "$SETTINGS_FILE" ]; then
+            echo "ERROR: settings.gradle was not found inside the ZIP."
             exit 1
           fi
 
-          echo "PROJECT_DIR=$(dirname "$GRADLEW")" >> "$GITHUB_ENV"
-          echo "Found Gradle project at: $(dirname "$GRADLEW")"
+          PROJECT_DIR="$(dirname "$SETTINGS_FILE")"
+          echo "PROJECT_DIR=$PROJECT_DIR" >> "$GITHUB_ENV"
+          echo "Found Android project at: $PROJECT_DIR"
 
       - name: Build Android APK
         shell: bash
         run: |
           set -euo pipefail
           cd "$PROJECT_DIR"
-          chmod +x ./gradlew
-          ./gradlew --no-daemon clean assembleDebug
+          gradle --no-daemon clean assembleDebug
 
       - name: Upload APK
         uses: actions/upload-artifact@v4
         with:
           name: Engineer-Morsy-Textile-Calculator-v1.9.3
-          path: |
-            ${{ env.PROJECT_DIR }}/app/build/outputs/apk/debug/*.apk
+          path: ${{ env.PROJECT_DIR }}/app/build/outputs/apk/debug/*.apk
           if-no-files-found: error
           retention-days: 14
