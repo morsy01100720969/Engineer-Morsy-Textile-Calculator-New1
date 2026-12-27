@@ -1,457 +1,68 @@
-package com.engineermorsy.textilecalculator;
+name: Build v1.9.3 Compile Fix
 
-import android.app.Activity;
-import android.app.AlertDialog;
-import android.graphics.Color;
-import android.os.Bundle;
-import android.view.Gravity;
-import android.view.View;
-import android.widget.AdapterView;
-import android.widget.ArrayAdapter;
-import android.widget.Button;
-import android.widget.EditText;
-import android.widget.LinearLayout;
-import android.widget.ScrollView;
-import android.widget.Spinner;
-import android.widget.TextView;
-import android.widget.Toast;
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - '**.zip'
+      - '.github/workflows/build-v193.yml'
 
-import org.json.JSONArray;
-import org.json.JSONObject;
+permissions:
+  contents: read
 
-import java.text.DecimalFormat;
+jobs:
+  build:
+    runs-on: ubuntu-latest
 
-/** Single-cloth weaving workspace: Draft (الدرأ) + Tie-up (رباط الدوس) + Treadling (الدوس) + Realistic Fabric Preview. */
-public class WeavingDesignerActivity extends Activity {
-    private static final int COLS = WeaveDraftView.COLS;
-    private static final int ROWS = WeaveDraftView.ROWS;
-    private static final int MAX_SHAFTS = WeaveDraftView.MAX_SHAFTS;
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
 
-    private final int navy = Color.rgb(16, 45, 64);
-    private final int teal = Color.rgb(23, 107, 135);
-    private final int pale = Color.rgb(239, 245, 248);
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
 
-    private static final int[] PALETTE = {
-            Color.rgb(228, 30, 118), // وردي فوشيا (مثل العينة)
-            Color.rgb(245, 246, 248), // أبيض
-            Color.rgb(20, 26, 36),    // أسود
-            Color.rgb(30, 58, 138),   // أزرق كحلي
-            Color.rgb(249, 115, 22),  // برتقالي
-            Color.rgb(13, 148, 136),  // تركواز
-            Color.rgb(220, 38, 38),   // أحمر
-            Color.rgb(79, 70, 229),   // بنفسجي
-            Color.rgb(234, 179, 8)    // أصفر ذهبي
-    };
-    private static final String[] COLOR_NAMES = {
-            "وردي فوشيا", "أبيض", "أسود", "أزرق", "برتقالي", "تركواز", "أحمر", "بنفسجي", "أصفر"
-    };
+      - name: Find and extract corrected source ZIP
+        shell: bash
+        run: |
+          set -euo pipefail
+          ZIP_FILE="$(find "$GITHUB_WORKSPACE" -maxdepth 2 -type f \
+            -iname '*v1.9.3*CompileFix*Source*.zip' -print -quit)"
 
-    private WeaveDraftView weaveDraftView;
-    private TextView shaftCountLabel, summaryLabel, result;
-    private Spinner shaftSpinner, warpSpin, weftSpin;
-    private Button viewModeBtn;
-    private EditText baseWarp, baseWeft, warpTex, weftTex, warpCrimp, weftCrimp;
-    private final DecimalFormat df = new DecimalFormat("0.000");
+          if [ -z "$ZIP_FILE" ]; then
+            echo "ERROR: Could not find v1.9.3 CompileFix Source ZIP in the repository."
+            echo "Expected filename similar to EngineerMorsy_TextileCalculator_v1.9.3_CompileFix_Source.zip"
+            exit 1
+          fi
 
-    @Override
-    public void onCreate(Bundle b) {
-        super.onCreate(b);
-        buildScreen();
-        loadDesign();
-    }
+          mkdir -p "$RUNNER_TEMP/source"
+          unzip -q "$ZIP_FILE" -d "$RUNNER_TEMP/source"
 
-    private TextView label(String s, int size, boolean bold) {
-        TextView t = new TextView(this);
-        t.setText(s);
-        t.setTextSize(size);
-        t.setTextColor(navy);
-        if (bold) t.setTypeface(null, 1);
-        t.setPadding(4, 6, 4, 6);
-        return t;
-    }
+          GRADLEW="$(find "$RUNNER_TEMP/source" -type f -name gradlew -print -quit)"
+          if [ -z "$GRADLEW" ]; then
+            echo "ERROR: gradlew was not found inside the ZIP."
+            find "$RUNNER_TEMP/source" -maxdepth 4 -type f | head -100
+            exit 1
+          fi
 
-    private LinearLayout column() {
-        LinearLayout l = new LinearLayout(this);
-        l.setOrientation(LinearLayout.VERTICAL);
-        l.setPadding(10, 7, 10, 10);
-        return l;
-    }
+          echo "PROJECT_DIR=$(dirname "$GRADLEW")" >> "$GITHUB_ENV"
+          echo "Found Gradle project at: $(dirname "$GRADLEW")"
 
-    private Button button(String s, Runnable r) {
-        Button b = new Button(this);
-        b.setText(s);
-        b.setAllCaps(false);
-        b.setTextSize(12);
-        b.setOnClickListener(v -> r.run());
-        return b;
-    }
+      - name: Build Android APK
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd "$PROJECT_DIR"
+          chmod +x ./gradlew
+          ./gradlew --no-daemon clean assembleDebug
 
-    private EditText number(String hint, String value) {
-        EditText e = new EditText(this);
-        e.setSingleLine(true);
-        e.setInputType(8194);
-        e.setHint(hint);
-        e.setText(value);
-        e.setTextSize(14);
-        return e;
-    }
-
-    private void buildScreen() {
-        LinearLayout root = column();
-        root.setBackgroundColor(pale);
-        setContentView(root);
-
-        TextView head = label("ENGINEER MORSY  |  التركيب النسجي والدوبي", 18, true);
-        head.setTextColor(Color.WHITE);
-        head.setGravity(Gravity.CENTER);
-        head.setBackgroundColor(navy);
-        root.addView(head, new LinearLayout.LayoutParams(-1, -2));
-
-        ScrollView scroll = new ScrollView(this);
-        LinearLayout body = column();
-        scroll.addView(body);
-        root.addView(scroll, new LinearLayout.LayoutParams(-1, 0, 1));
-
-        // 1. التحكم في عدد الدرآت (2 إلى 20 درأة)
-        body.addView(label("عدد الدرآت (من 2 إلى 20 درأة)", 15, true));
-        LinearLayout shaftRow = new LinearLayout(this);
-        shaftRow.setGravity(Gravity.CENTER_VERTICAL);
-        body.addView(shaftRow);
-
-        Button minusShaftBtn = button(" - ", () -> changeShaftsBy(-1));
-        Button plusShaftBtn = button(" + ", () -> changeShaftsBy(1));
-
-        shaftSpinner = new Spinner(this);
-        String[] shaftOptions = new String[19];
-        for (int i = 2; i <= 20; i++) shaftOptions[i - 2] = i + " درأة";
-        shaftSpinner.setAdapter(new ArrayAdapter<>(this, android.R.layout.simple_spinner_dropdown_item, shaftOptions));
-        shaftSpinner.setSelection(6); // default 8
-
-        shaftCountLabel = label("8 درآت", 14, true);
-        shaftCountLabel.setGravity(Gravity.CENTER);
-
-        shaftRow.addView(minusShaftBtn, new LinearLayout.LayoutParams(0, -2, 1));
-        shaftRow.addView(shaftSpinner, new LinearLayout.LayoutParams(0, -2, 2));
-        shaftRow.addView(plusShaftBtn, new LinearLayout.LayoutParams(0, -2, 1));
-
-        shaftSpinner.setOnItemSelectedListener(new AdapterView.OnItemSelectedListener() {
-            @Override
-            public void onNothingSelected(AdapterView<?> p) {}
-
-            @Override
-            public void onItemSelected(AdapterView<?> p, View v, int pos, long id) {
-                int next = pos + 2;
-                if (weaveDraftView != null && next != weaveDraftView.getShafts()) {
-                    weaveDraftView.setShafts(next);
-                    updateSummary();
-                    saveDesign();
-                }
-            }
-        });
-
-        // 2. أزرار التحكم السريع والتبديل بين العينة الطبيعية والرسم الهندسي
-        body.addView(label("منطقة التركيب النسجي المتكاملة (رباط الدوس + اللضم + الدوس + التعاشقات)", 14, true));
-        TextView hint = label("• أعلى يسار: رباط الدوس | أعلى يمين: اللضم (الدرأ) | أسفل يسار: الدوس | أسفل يمين: التعاشقات وعينة القماش", 11, false);
-        body.addView(hint);
-
-        LinearLayout toolsRow1 = new LinearLayout(this);
-        body.addView(toolsRow1);
-
-        viewModeBtn = button("عرض: عينة قماش طبيعية", () -> {
-            boolean nextMode = !weaveDraftView.isRealisticFabricMode();
-            weaveDraftView.setRealisticFabricMode(nextMode);
-            viewModeBtn.setText(nextMode ? "عرض: عينة قماش طبيعية" : "عرض: رسم هندسي");
-        });
-        viewModeBtn.setBackgroundColor(teal);
-        viewModeBtn.setTextColor(Color.WHITE);
-
-        Button invertTieBtn = button("قلب رباط الدوس", () -> {
-            weaveDraftView.invertTieUp();
-            updateSummary();
-            saveDesign();
-        });
-
-        toolsRow1.addView(viewModeBtn, new LinearLayout.LayoutParams(0, -2, 1.3f));
-        toolsRow1.addView(invertTieBtn, new LinearLayout.LayoutParams(0, -2, 1f));
-
-        LinearLayout toolsRow2 = new LinearLayout(this);
-        body.addView(toolsRow2);
-
-        toolsRow2.addView(button("لضم طردي", () -> {
-            weaveDraftView.applyStraightDraftAndTreadling();
-            updateSummary();
-            saveDesign();
-        }), new LinearLayout.LayoutParams(0, -2, 1));
-
-        toolsRow2.addView(button("لضم مدبب (8)", () -> {
-            weaveDraftView.applyPointedDraftAndTreadling();
-            updateSummary();
-            saveDesign();
-        }), new LinearLayout.LayoutParams(0, -2, 1));
-
-        toolsRow2.addView(button("نموذج جاهز", () -> {
-            weaveDraftView.loadDefaultSample();
-            shaftSpinner.setSelection(weaveDraftView.getShafts() - 2);
-            updateSummary();
-            saveDesign();
-        }), new LinearLayout.LayoutParams(0, -2, 1));
-
-        // 3. منطقة الرسم التفاعلية الموحدة
-        weaveDraftView = new WeaveDraftView(this);
-        weaveDraftView.setOnPatternChangeListener(() -> {
-            updateSummary();
-            saveDesign();
-        });
-        body.addView(weaveDraftView, new LinearLayout.LayoutParams(-1, -2));
-
-        summaryLabel = label("", 12, false);
-        body.addView(summaryLabel);
-
-        // 4. ألوان السدى واللحمة
-        body.addView(label("ألوان خيوط السدى واللحمة في العينة", 14, true));
-        warpSpin = new Spinner(this);
-        weftSpin = new Spinner(this);
-        warpSpin.setAdapter(new ArrayAdapter<>(this, android.R.layout.simple_spinner_dropdown_item, COLOR_NAMES));
-        weftSpin.setAdapter(new ArrayAdapter<>(this, android.R.layout.simple_spinner_dropdown_item, COLOR_NAMES));
-        warpSpin.setSelection(0); // وردي فوشيا
-        weftSpin.setSelection(1); // أبيض
-
-        LinearLayout cr = new LinearLayout(this);
-        body.addView(cr);
-        LinearLayout a = column(), b = column();
-        a.addView(label("لون السدى", 12, true));
-        a.addView(warpSpin);
-        b.addView(label("لون اللحمة", 12, true));
-        b.addView(weftSpin);
-        cr.addView(a, new LinearLayout.LayoutParams(0, -2, 1));
-        cr.addView(b, new LinearLayout.LayoutParams(0, -2, 1));
-
-        warpSpin.setOnItemSelectedListener(new SelectListener(p -> {
-            weaveDraftView.setAllWarpColor(PALETTE[p]);
-            saveDesign();
-        }));
-        weftSpin.setOnItemSelectedListener(new SelectListener(p -> {
-            weaveDraftView.setAllWeftColor(PALETTE[p]);
-            saveDesign();
-        }));
-
-        // 5. باقي البرنامج كما هو: بيانات حساب وزن القماش GSM
-        body.addView(label("بيانات حساب وزن القماش", 15, true));
-        baseWarp = number("كثافة السدى فتلة/سم", "24");
-        baseWeft = number("كثافة اللحمة حدفة/سم", "20");
-        warpTex = number("نمرة السدى Tex", "30");
-        weftTex = number("نمرة اللحمة Tex", "30");
-        warpCrimp = number("كرمشة السدى %", "5");
-        weftCrimp = number("كرمشة اللحمة %", "8");
-
-        addField(body, "كثافة السدى (فتلة/سم)", baseWarp);
-        addField(body, "كثافة اللحمة (حدفة/سم)", baseWeft);
-        addField(body, "نمرة السدى Tex", warpTex);
-        addField(body, "نمرة اللحمة Tex", weftTex);
-        addField(body, "كرمشة السدى %", warpCrimp);
-        addField(body, "كرمشة اللحمة %", weftCrimp);
-
-        body.addView(button("احسب وزن القماش GSM", this::calculateGsm));
-        result = label("", 14, true);
-        body.addView(result);
-
-        LinearLayout save = new LinearLayout(this);
-        body.addView(save);
-        save.addView(button("حفظ التصميم", () -> {
-            saveDesign();
-            toast("تم حفظ التصميم");
-        }), new LinearLayout.LayoutParams(0, -2, 1));
-        save.addView(button("مسح التصميم", this::clearDesign), new LinearLayout.LayoutParams(0, -2, 1));
-        body.addView(button("العودة للحاسبة", this::finish));
-
-        updateSummary();
-    }
-
-    private void changeShaftsBy(int delta) {
-        int current = weaveDraftView.getShafts();
-        int next = Math.max(WeaveDraftView.MIN_SHAFTS, Math.min(MAX_SHAFTS, current + delta));
-        if (next != current) {
-            weaveDraftView.setShafts(next);
-            shaftSpinner.setSelection(next - 2);
-            updateSummary();
-            saveDesign();
-        }
-    }
-
-    private void updateSummary() {
-        if (summaryLabel == null || weaveDraftView == null) return;
-        int sh = weaveDraftView.getShafts();
-        if (shaftCountLabel != null) shaftCountLabel.setText(sh + " درآت");
-        int warpUpCount = 0;
-        boolean[][] dd = weaveDraftView.getDrawdown();
-        for (int r = 0; r < ROWS; r++) {
-            for (int c = 0; c < COLS; c++) {
-                if (dd[r][c]) warpUpCount++;
-            }
-        }
-        int total = ROWS * COLS;
-        int warpPct = Math.round((warpUpCount * 100f) / total);
-        summaryLabel.setText("الدرآت الفعالة: " + sh + " | نسبة ظهور السدى: " + warpPct + "% | اللحمة: " + (100 - warpPct) + "%");
-    }
-
-    private void addField(LinearLayout b, String s, EditText e) {
-        b.addView(label(s, 12, false));
-        b.addView(e, new LinearLayout.LayoutParams(-1, -2));
-    }
-
-    private interface Pick {
-        void run(int p);
-    }
-
-    private class SelectListener implements AdapterView.OnItemSelectedListener {
-        Pick a;
-        SelectListener(Pick x) { a = x; }
-        public void onNothingSelected(AdapterView<?> p) {}
-        public void onItemSelected(AdapterView<?> p, View v, int pos, long id) { a.run(pos); }
-    }
-
-    private void toast(String s) {
-        Toast.makeText(this, s, Toast.LENGTH_SHORT).show();
-    }
-
-    private double parse(EditText e, double fallback) {
-        try {
-            return Double.parseDouble(e.getText().toString().trim());
-        } catch (Exception ex) {
-            return fallback;
-        }
-    }
-
-    private void calculateGsm() {
-        double bw = parse(baseWarp, 24), bf = parse(baseWeft, 20), wt = parse(warpTex, 30), ft = parse(weftTex, 30), wc = parse(warpCrimp, 5), fc = parse(weftCrimp, 8);
-        if (bw <= 0 || bf <= 0 || wt <= 0 || ft <= 0 || wc < 0 || fc < 0) {
-            toast("راجع قيم الحساب");
-            return;
-        }
-        double wg = bw * 100 * wt / 1000 * (1 + wc / 100), fg = bf * 100 * ft / 1000 * (1 + fc / 100);
-        result.setText("وزن السدى = " + df.format(wg) + " GSM\\n"
-                + "وزن اللحمة = " + df.format(fg) + " GSM\\n"
-                + "الإجمالي النظري = " + df.format(wg + fg) + " GSM");
-    }
-
-    private void clearDesign() {
-        new AlertDialog.Builder(this)
-                .setMessage("مسح رباط الدوس واللضم والدوس والألوان؟")
-                .setPositiveButton("مسح", (d, w) -> {
-                    weaveDraftView.clearAllMatrices();
-                    weaveDraftView.setAllWarpColor(PALETTE[0]);
-                    weaveDraftView.setAllWeftColor(PALETTE[1]);
-                    warpSpin.setSelection(0);
-                    weftSpin.setSelection(1);
-                    weaveDraftView.invalidate();
-                    updateSummary();
-                    saveDesign();
-                    if (result != null) result.setText("");
-                })
-                .setNegativeButton("إلغاء", null)
-                .show();
-    }
-
-    private void saveDesign() {
-        if (weaveDraftView == null) return;
-        try {
-            JSONObject o = new JSONObject();
-            int sh = weaveDraftView.getShafts();
-            o.put("shafts", sh);
-            o.put("realistic", weaveDraftView.isRealisticFabricMode());
-
-            o.put("draft", matrixToJson(weaveDraftView.getDraft(), MAX_SHAFTS, COLS));
-            o.put("tieUp", matrixToJson(weaveDraftView.getTieUp(), MAX_SHAFTS, MAX_SHAFTS));
-            o.put("treadling", matrixToJson(weaveDraftView.getTreadling(), ROWS, MAX_SHAFTS));
-            o.put("lift", matrixToJson(weaveDraftView.getDrawdown(), ROWS, COLS));
-
-            JSONArray wc = new JSONArray(), fc = new JSONArray();
-            for (int x : weaveDraftView.getWarpColors()) wc.put(x);
-            for (int x : weaveDraftView.getWeftColors()) fc.put(x);
-            o.put("warpColors", wc);
-            o.put("weftColors", fc);
-
-            getSharedPreferences("weaving_design_single", MODE_PRIVATE)
-                    .edit()
-                    .putString("design", o.toString())
-                    .apply();
-        } catch (Exception ignored) {}
-    }
-
-    private JSONArray matrixToJson(boolean[][] m, int rows, int cols) {
-        JSONArray arr = new JSONArray();
-        for (int r = 0; r < rows; r++) {
-            JSONArray row = new JSONArray();
-            for (int c = 0; c < cols; c++) row.put(m[r][c] ? 1 : 0);
-            arr.put(row);
-        }
-        return arr;
-    }
-
-    private void jsonToMatrix(JSONArray arr, boolean[][] m, int rows, int cols) {
-        if (arr == null) return;
-        for (int r = 0; r < Math.min(rows, arr.length()); r++) {
-            JSONArray row = arr.optJSONArray(r);
-            if (row != null) {
-                for (int c = 0; c < Math.min(cols, row.length()); c++) {
-                    m[r][c] = row.optInt(c) == 1;
-                }
-            }
-        }
-    }
-
-    private void loadDesign() {
-        try {
-            String raw = getSharedPreferences("weaving_design_single", MODE_PRIVATE).getString("design", "");
-            if (raw.isEmpty()) {
-                updateSummary();
-                return;
-            }
-            JSONObject o = new JSONObject(raw);
-            int savedShafts = Math.max(2, Math.min(MAX_SHAFTS, o.optInt("shafts", 8)));
-            boolean realistic = o.optBoolean("realistic", true);
-
-            if (o.has("draft") && o.has("tieUp") && o.has("treadling")) {
-                weaveDraftView.clearAllMatrices();
-                jsonToMatrix(o.optJSONArray("draft"), weaveDraftView.getDraft(), MAX_SHAFTS, COLS);
-                jsonToMatrix(o.optJSONArray("tieUp"), weaveDraftView.getTieUp(), MAX_SHAFTS, MAX_SHAFTS);
-                jsonToMatrix(o.optJSONArray("treadling"), weaveDraftView.getTreadling(), ROWS, MAX_SHAFTS);
-                weaveDraftView.setShafts(savedShafts);
-                weaveDraftView.recomputeDrawdown();
-            } else {
-                weaveDraftView.setShafts(savedShafts);
-            }
-
-            weaveDraftView.setRealisticFabricMode(realistic);
-            if (viewModeBtn != null) {
-                viewModeBtn.setText(realistic ? "عرض: عينة قماش طبيعية" : "عرض: رسم هندسي");
-            }
-            if (shaftSpinner != null) {
-                shaftSpinner.setSelection(savedShafts - 2);
-            }
-
-            JSONArray wc = o.optJSONArray("warpColors");
-            JSONArray fc = o.optJSONArray("weftColors");
-            if (wc != null) {
-                for (int c = 0; c < Math.min(COLS, wc.length()); c++) {
-                    weaveDraftView.setWarpColorAt(c, wc.optInt(c));
-                }
-            }
-            if (fc != null) {
-                for (int r = 0; r < Math.min(ROWS, fc.length()); r++) {
-                    weaveDraftView.setWeftColorAt(r, fc.optInt(r));
-                }
-            }
-            weaveDraftView.invalidate();
-            updateSummary();
-        } catch (Exception e) {
-            updateSummary();
-        }
-    }
-
-    @Override
-    protected void onPause() {
-        saveDesign();
-        super.onPause();
-    }
-}
+      - name: Upload APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: Engineer-Morsy-Textile-Calculator-v1.9.3
+          path: |
+            ${{ env.PROJECT_DIR }}/app/build/outputs/apk/debug/*.apk
+          if-no-files-found: error
+          retention-days: 14
